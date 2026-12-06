@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>文献管理系统 — B 树索引课程设计</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%232f5d8a'/%3E%3Cpath d='M8 9h16v3H8zm0 6h12v3H8zm0 6h16v3H8z' fill='%23fff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 侧边导航栏（窄屏下折叠为顶部工具栏） -->
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand">
+        <div class="brand-title">文献管理系统</div>
+        <div class="brand-sub">B 树索引 · 数据结构课设</div>
+      </div>
+
+      <button type="button" class="nav-toggle" id="navToggle" aria-expanded="false" aria-controls="navList">
+        菜单
+      </button>
+
+      <nav id="navList" class="nav-list">
+        <button type="button" class="nav-item active" data-view="books" aria-current="page">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>文献管理</span>
+        </button>
+        <button type="button" class="nav-item" data-view="btree">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>B 树索引</span>
+        </button>
+        <button type="button" class="nav-item" data-view="logs">
+          <span class="nav-dot" aria-hidden="true"></span>
+          <span>操作日志</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-meta">
+        <div class="meta-row">
+          <span class="meta-label">索引阶数</span>
+          <strong class="meta-value" id="sideOrder">--</strong>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">馆藏种类</span>
+          <strong class="meta-value" id="sideTypes">--</strong>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">现存 / 总馆藏</span>
+          <strong class="meta-value" id="sideCopies">--</strong>
+        </div>
+        <div class="meta-row">
+          <span class="meta-label">运行期预约</span>
+          <strong class="meta-value" id="sideReservations">--</strong>
+        </div>
+        <p class="meta-note">
+          C 核心实时写盘 <code>books.txt</code> 与 <code>loans.txt</code>；预约队列与自定义 B 树阶数仅存于运行期内存，服务重启后会清空预约并恢复 3 阶。
+        </p>
+        <button type="button" class="btn btn-secondary btn-sm btn-full" id="reloadDiskBtn">从磁盘重新加载</button>
+      </div>
+    </aside>
+
+    <!-- 主内容区域 -->
+    <main class="main-content">
+      <div id="externalNotice" class="banner banner-warn hidden" role="status">
+        <span>检测到磁盘上的 <code>books.txt</code> 或 <code>loans.txt</code> 发生外部变更，可点击右侧按钮重新加载。</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="bannerReloadBtn">立即重载</button>
+      </div>
+
+      <div id="globalToast" class="banner hidden" role="status" aria-live="polite"></div>
+
+      <!-- ==================== 页面 1：文献管理（首页） ==================== -->
+      <section id="view-books" class="view active" aria-labelledby="booksHeading">
+        <div class="toolbar">
+          <h1 id="booksHeading" class="sr-only">文献管理</h1>
+          <form id="searchForm" class="search-bar" novalidate>
+            <label for="searchMode" class="sr-only">查询方式</label>
+            <select id="searchMode" name="mode" class="input select-mode" aria-label="查询方式">
+              <option value="id">按文献号（精确）</option>
+              <option value="author">按作者（模糊）</option>
+            </select>
+            <label for="searchInput" class="sr-only">查询关键词</label>
+            <input id="searchInput" name="q" type="text" class="input search-input"
+                   placeholder="输入正整数文献号（如 103）" autocomplete="off">
+            <button type="submit" class="btn btn-secondary" id="searchSubmitBtn">查询</button>
+            <button type="button" class="btn btn-ghost hidden" id="resetSearchBtn">恢复完整列表</button>
+          </form>
+
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-primary" id="openAddModalBtn">新购入库</button>
+          </div>
+        </div>
+
+        <div id="searchStatusBar" class="status-strip">
+          <span id="listSummaryText">正在读取馆藏数据…</span>
+          <span id="searchErrorText" class="field-error inline-error" role="alert"></span>
+        </div>
+
+        <div class="panel">
+          <div class="table-wrap">
+            <table class="data-table" id="booksTable">
+              <thead>
+                <tr>
+                  <th style="width: 88px;">文献号</th>
+                  <th>文献名</th>
+                  <th style="width: 150px;">作者</th>
+                  <th class="num" style="width: 88px;">总库存</th>
+                  <th class="num" style="width: 88px;">现存量</th>
+                  <th style="width: 130px;">状态</th>
+                  <th style="width: 120px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="booksTbody">
+                <tr>
+                  <td colspan="7" class="empty-cell">正在加载馆藏记录…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 页面 2：B 树索引 ==================== -->
+      <section id="view-btree" class="view" aria-labelledby="btreeHeading">
+        <div class="toolbar">
+          <div>
+            <h1 id="btreeHeading" class="page-title">B 树索引结构</h1>
+            <p class="page-desc">直接展示 C 程序 <code>g_index</code> 的真实节点、关键字与父子关系</p>
+          </div>
+          <div class="toolbar-actions">
+            <form id="rebuildForm" class="inline-form" novalidate>
+              <label for="orderSelect" class="inline-label">索引阶数</label>
+              <select id="orderSelect" name="order" class="input">
+                <option value="3">3 阶</option>
+                <option value="4">4 阶</option>
+                <option value="5">5 阶</option>
+                <option value="6">6 阶</option>
+                <option value="7">7 阶</option>
+                <option value="8">8 阶</option>
+              </select>
+              <button type="submit" class="btn btn-primary" id="rebuildBtn">重建索引</button>
+            </form>
+            <button type="button" class="btn btn-secondary" id="refreshBtreeBtn">刷新</button>
+          </div>
+        </div>
+
+        <div class="metrics-grid" id="btreeMetrics">
+          <div class="metric-item">
+            <span class="metric-label">当前阶数</span>
+            <strong class="metric-value" id="btOrder">--</strong>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">关键字数</span>
+            <strong class="metric-value" id="btKeyCount">--</strong>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">节点数</span>
+            <strong class="metric-value" id="btNodeCount">--</strong>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">树深</span>
+            <strong class="metric-value" id="btDepth">--</strong>
+          </div>
+          <div class="metric-item">
+            <span class="metric-label">性质校验 (CheckBTree)</span>
+            <strong class="metric-value" id="btValid">--</strong>
+          </div>
+        </div>
+
+        <div id="btreeMsgBanner" class="banner hidden" role="status"></div>
+
+        <div class="panel btree-panel">
+          <div class="panel-head">
+            <span class="panel-title">树形结构图（点击关键字可查看对应文献详情）</span>
+            <span class="panel-sub" id="btRuleHint">单节点关键字范围：--</span>
+          </div>
+          <div class="btree-canvas-wrap" id="btreeCanvasWrap">
+            <div class="empty-cell">正在加载 B 树结构…</div>
+          </div>
+        </div>
+
+        <div class="btree-subgrid">
+          <div class="panel">
+            <div class="panel-head">
+              <span class="panel-title">升序关键字序列</span>
+            </div>
+            <div class="panel-body mono-box" id="btSortedKeys">--</div>
+          </div>
+          <div class="panel">
+            <div class="panel-head">
+              <span class="panel-title">C 端凹入表输出 (PrintBTree)</span>
+            </div>
+            <pre class="panel-body pre-box" id="btIndented">--</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 页面 3：操作日志 ==================== -->
+      <section id="view-logs" class="view" aria-labelledby="logsHeading">
+        <div class="toolbar">
+          <div>
+            <h1 id="logsHeading" class="page-title">操作日志</h1>
+            <p class="page-desc" id="logsPathDesc">读取真实日志文件 log.txt</p>
+          </div>
+          <div class="toolbar-actions">
+            <label for="logOrderSelect" class="sr-only">排序方式</label>
+            <select id="logOrderSelect" class="input" aria-label="日志排序">
+              <option value="desc">最新在前</option>
+              <option value="asc">时间顺序</option>
+            </select>
+            <button type="button" class="btn btn-primary" id="refreshLogsBtn">刷新日志</button>
+          </div>
+        </div>
+
+        <div id="logsFeedback" class="banner hidden" role="alert"></div>
+
+        <div class="panel">
+          <div class="table-wrap">
+            <table class="data-table" id="logsTable">
+              <thead>
+                <tr>
+                  <th style="width: 72px;">序号</th>
+                  <th style="width: 175px;">时间</th>
+                  <th style="width: 110px;">操作类型</th>
+                  <th>详情</th>
+                </tr>
+              </thead>
+              <tbody id="logsTbody">
+                <tr>
+                  <td colspan="4" class="empty-cell">正在读取日志…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ==================== 文献详情与业务办理右侧抽屉 ==================== -->
+  <div id="drawerBackdrop" class="backdrop hidden" aria-hidden="true"></div>
+  <aside id="bookDrawer" class="drawer hidden" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-header">
+      <div>
+        <div class="drawer-kicker" id="drawerBookId">文献号 --</div>
+        <h2 class="drawer-title" id="drawerTitle">文献详情</h2>
+        <div class="drawer-author" id="drawerAuthor">--</div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="closeDrawerBtn" aria-label="关闭详情抽屉">关闭</button>
+    </div>
+
+    <div class="drawer-body">
+      <div class="drawer-stats">
+        <div class="stat-cell">
+          <span>总馆藏</span>
+          <strong id="dTotal">0</strong>
+        </div>
+        <div class="stat-cell">
+          <span>现存量</span>
+          <strong id="dStock">0</strong>
+        </div>
+        <div class="stat-cell">
+          <span>在借数量</span>
+          <strong id="dBorrowed">0</strong>
+        </div>
+        <div class="stat-cell">
+          <span>预约人数</span>
+          <strong id="dResCount">0</strong>
+        </div>
+      </div>
+
+      <div class="earliest-box" id="dEarliestBox">
+        <span class="earliest-label">最早到期：</span>
+        <span id="dEarliestText">当前无在借记录</span>
+      </div>
+
+      <div id="drawerActionBanner" class="banner hidden" role="status" aria-live="polite"></div>
+
+      <!-- 业务办理 Tabs：借阅 / 归还 / 预约 / 清除 -->
+      <div class="action-card">
+        <div class="tabs" role="tablist" aria-label="文献业务办理">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="borrow">借阅</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="return">归还</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="reserve">预约</button>
+          <button type="button" class="tab-btn tab-danger" role="tab" aria-selected="false" data-tab="remove">清除</button>
+        </div>
+
+        <!-- 借阅表单 -->
+        <form id="borrowForm" class="tab-panel active" data-panel="borrow" novalidate>
+          <input type="hidden" id="borrowBookId">
+          <div class="form-row">
+            <label for="borrowCert">借阅者证件号 <span class="req">*</span></label>
+            <input id="borrowCert" type="text" class="input" maxlength="23" placeholder="例如 S2023001" autocomplete="off">
+            <div class="field-error" id="borrowCertErr"></div>
+          </div>
+          <div class="form-row">
+            <label for="borrowDays">借期（天，默认 30 天）</label>
+            <input id="borrowDays" type="number" class="input" min="1" value="30" placeholder="30">
+            <div class="field-error" id="borrowDaysErr"></div>
+          </div>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="borrowSubmitBtn">确认借阅</button>
+          </div>
+        </form>
+
+        <!-- 归还表单 -->
+        <form id="returnForm" class="tab-panel" data-panel="return" novalidate>
+          <input type="hidden" id="returnBookId">
+          <div class="form-row">
+            <label for="returnCert">归还者证件号 <span class="req">*</span></label>
+            <input id="returnCert" type="text" class="input" maxlength="23" placeholder="可点击下方在借记录快速填入" autocomplete="off">
+            <div class="field-error" id="returnCertErr"></div>
+          </div>
+          <p class="form-hint">若当前存在预约队列，归还后 C 端将直接把文献分配给队首预约者（借期 30 天），现存量保持不变。</p>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="returnSubmitBtn">确认归还</button>
+          </div>
+        </form>
+
+        <!-- 预约表单 -->
+        <form id="reserveForm" class="tab-panel" data-panel="reserve" novalidate>
+          <input type="hidden" id="reserveBookId">
+          <div class="form-row">
+            <label for="reserveCert">预约者证件号 <span class="req">*</span></label>
+            <input id="reserveCert" type="text" class="input" maxlength="23" placeholder="例如 S2023006" autocomplete="off">
+            <div class="field-error" id="reserveCertErr"></div>
+          </div>
+          <p class="form-hint">仅当现存量为 0 时可排队预约；预约队列仅保留在当前运行内存中，服务重启后不恢复。</p>
+          <div class="form-actions">
+            <button type="submit" class="btn btn-primary" id="reserveSubmitBtn">加入预约队列</button>
+          </div>
+        </form>
+
+        <!-- 清除文献 -->
+        <div id="removePanel" class="tab-panel" data-panel="remove">
+          <p class="form-hint">仅当在借数量为 0 且预约队列为空时允许清除；清除后将同步从 B 树索引注销该文献号。</p>
+          <div id="removeConfirmRow" class="confirm-box hidden">
+            <span>确认从系统与 B 树索引中永久清除文献 <strong id="removeConfirmId">--</strong>？</span>
+            <div class="confirm-actions">
+              <button type="button" class="btn btn-danger btn-sm" id="confirmRemoveBtn">确认清除</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="cancelRemoveBtn">取消</button>
+            </div>
+          </div>
+          <div class="form-actions">
+            <button type="button" class="btn btn-danger" id="startRemoveBtn">清除该文献</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 借阅记录列表 -->
+      <div class="detail-section">
+        <h3 class="detail-heading">借阅记录</h3>
+        <div id="dLoansList" class="detail-list">暂无借阅记录</div>
+      </div>
+
+      <!-- 预约队列 -->
+      <div class="detail-section">
+        <h3 class="detail-heading">预约队列（FIFO）</h3>
+        <div id="dResList" class="detail-list">暂无预约排队</div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ==================== 新购入库模态框 ==================== -->
+  <div id="addModalBackdrop" class="backdrop hidden" aria-hidden="true"></div>
+  <div id="addModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
+    <div class="modal-header">
+      <h2 id="addModalTitle" class="modal-title">新购入库</h2>
+      <button type="button" class="btn btn-ghost btn-sm" id="closeAddModalBtn" aria-label="关闭入库窗口">关闭</button>
+    </div>
+    <form id="addBookForm" class="modal-body" novalidate>
+      <div id="addExistingHint" class="banner banner-info hidden" role="status"></div>
+      <div id="addErrorBanner" class="banner banner-error hidden" role="alert"></div>
+
+      <div class="form-row">
+        <label for="addId">文献号 <span class="req">*</span></label>
+        <input id="addId" type="number" class="input" min="1" step="1" placeholder="正整数，如 113" autocomplete="off">
+        <div class="field-error" id="addIdErr"></div>
+      </div>
+      <div class="form-row">
+        <label for="addName">文献名 <span class="req" id="addNameReq">*</span></label>
+        <input id="addName" type="text" class="input" maxlength="63" placeholder="例如 操作系统概念" autocomplete="off">
+        <div class="field-error" id="addNameErr"></div>
+      </div>
+      <div class="form-row">
+        <label for="addAuthor">作者 <span class="req" id="addAuthorReq">*</span></label>
+        <input id="addAuthor" type="text" class="input" maxlength="47" placeholder="例如 Silberschatz" autocomplete="off">
+        <div class="field-error" id="addAuthorErr"></div>
+      </div>
+      <div class="form-row">
+        <label for="addQty">入库数量 <span class="req">*</span></label>
+        <input id="addQty" type="number" class="input" min="1" step="1" value="1">
+        <div class="field-error" id="addQtyErr"></div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="cancelAddModalBtn">取消</button>
+        <button type="submit" class="btn btn-primary" id="addSubmitBtn">确认入库</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
