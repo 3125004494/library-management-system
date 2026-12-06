@@ -10,9 +10,9 @@
 #include <string.h>
 #include "book.h"
 
-static const char *ME   = "示例";
-static const char *SID  = "示例";
-static const char *CLS  = "示例";
+static const char *ME   = "郑泽韩";
+static const char *SID  = "3125004494";
+static const char *CLS  = "软件工程4班";
 
 static void Banner(void)
 {

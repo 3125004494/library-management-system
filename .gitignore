@@ -3,9 +3,3 @@
 /数据结构课程设计报告_文献管理系统.pdf
 /.lib_web.lock
 /web_bridge.exe
-*.exe
-/books.txt
-/loans.txt
-/log.txt
-/test_data/
-/__pycache__/
